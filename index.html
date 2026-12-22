@@ -1,0 +1,350 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Himawari Blooming 3D Flower</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #040406;
+      color: #f3f4f6;
+      font-family: "Courier New", Courier, monospace;
+      overflow: hidden;
+    }
+    .bar {
+      position: fixed;
+      top: 12px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      gap: 8px;
+      z-index: 10;
+      background: rgba(10, 10, 14, 0.82);
+      border: 1px solid #2d2d3a;
+      padding: 6px 12px;
+      border-radius: 999px;
+      backdrop-filter: blur(8px);
+    }
+    input, button {
+      background: #161620;
+      color: #fff;
+      border: 1px solid #3a3a4d;
+      border-radius: 999px;
+      padding: 6px 12px;
+      font-family: inherit;
+      font-size: 12px;
+      outline: none;
+    }
+    button { cursor: pointer; }
+    button.rec { background: #b91c1c; border-color: #fca5a5; }
+    canvas { display: block; width: 100vw; height: 100vh; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <input id="nameInput" type="text" value="HIMAWARI" maxlength="20" />
+    <button id="applyBtn">Apply</button>
+    <button id="toggleBtn">Pause</button>
+    <button id="recBtn">Record Video</button>
+  </div>
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.js"
+      }
+    }
+  </script>
+  <script type="module">
+    import * as THREE from 'three';
+
+    const nameInput = document.getElementById('nameInput');
+    const applyBtn = document.getElementById('applyBtn');
+    const toggleBtn = document.getElementById('toggleBtn');
+    const recBtn = document.getElementById('recBtn');
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x040406);
+    scene.fog = new THREE.FogExp2(0x040406, 0.045);
+
+    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.1, 80);
+    const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    document.body.appendChild(renderer.domElement);
+
+    scene.add(new THREE.AmbientLight(0xffe8dc, 0.45));
+    const key = new THREE.DirectionalLight(0xfff1e6, 2.2);
+    key.position.set(4, 7, 6);
+    scene.add(key);
+    const rim = new THREE.DirectionalLight(0xff7b54, 1.2);
+    rim.position.set(-5, 2, -5);
+    scene.add(rim);
+
+    function createNameTexture(word, bg, fg, rows = 14, cols = 6, fontSize = 22) {
+      const c = document.createElement('canvas');
+      c.width = 1024;
+      c.height = 1024;
+      const g = c.getContext('2d');
+      g.fillStyle = bg;
+      g.fillRect(0, 0, c.width, c.height);
+
+      g.fillStyle = fg;
+      g.font = `bold ${fontSize}px "Courier New", monospace`;
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+
+      const label = (word || 'HIMAWARI').trim().toUpperCase();
+      for (let r = 0; r < rows; r++) {
+        const y = ((r + 0.5) / rows) * c.height;
+        const shift = (r % 2) * (c.width / cols / 2);
+        for (let k = -1; k <= cols; k++) {
+          const x = (k / cols) * c.width + shift;
+          g.fillText(label, x, y);
+        }
+      }
+      const tex = new THREE.CanvasTexture(c);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 8;
+      return tex;
+    }
+
+    function createOrganicPetalGeometry(length = 2.6, maxWidth = 1.15) {
+      const geo = new THREE.PlaneGeometry(maxWidth, length, 24, 36);
+      geo.translate(0, length * 0.5, 0);
+      const pos = geo.attributes.position;
+      const basePos = new Float32Array(pos.array);
+
+      for (let i = 0; i < pos.count; i++) {
+        const x = basePos[i * 3];
+        const y = basePos[i * 3 + 1];
+        const v = y / length;
+        const u = x / (maxWidth * 0.5);
+
+        const widthProfile = Math.sin(Math.pow(v, 0.72) * Math.PI) * (1 - 0.25 * v * v);
+        const cup = (1 - u * u) * 0.22 * Math.sin(v * Math.PI);
+        const wave = Math.sin(v * Math.PI * 2.2) * 0.08;
+
+        pos.setXYZ(i, x * widthProfile, y, cup + wave);
+      }
+      geo.computeVertexNormals();
+      geo.userData.basePos = basePos;
+      geo.userData.length = length;
+      geo.userData.maxWidth = maxWidth;
+      return geo;
+    }
+
+    const root = new THREE.Group();
+    scene.add(root);
+
+    let petalMeshes = [];
+    let stemMesh = null;
+    let leafMeshes = [];
+    let disposables = [];
+
+    function buildFlower(word) {
+      while (root.children.length) root.remove(root.children[0]);
+      for (const d of disposables) {
+        if (d.map) d.map.dispose();
+        d.dispose();
+      }
+      disposables = [];
+      petalMeshes = [];
+      leafMeshes = [];
+
+      // Stem
+      const stemTex = createNameTexture(word, '#1b3b1a', '#b7e4c7', 28, 3, 18);
+      stemTex.repeat.set(2, 10);
+      const stemMat = new THREE.MeshStandardMaterial({ map: stemTex, roughness: 0.75 });
+      const stemGeo = new THREE.CylinderGeometry(0.08, 0.13, 4.6, 16, 24, true);
+      stemGeo.translate(0, -2.3, 0);
+      stemMesh = new THREE.Mesh(stemGeo, stemMat);
+      root.add(stemMesh);
+      disposables.push(stemTex, stemMat, stemGeo);
+
+      // Leaves
+      const leafTex = createNameTexture(word, '#1f4d24', '#d8f3dc', 18, 4, 20);
+      leafTex.repeat.set(2, 3);
+      const leafMat = new THREE.MeshStandardMaterial({ map: leafTex, roughness: 0.65, side: THREE.DoubleSide });
+      disposables.push(leafTex, leafMat);
+
+      for (const side of [-1, 1]) {
+        const leafGeo = createOrganicPetalGeometry(1.75, 0.72);
+        const leaf = new THREE.Mesh(leafGeo, leafMat);
+        leaf.position.set(0, -2.3 - side * 0.45, 0);
+        leaf.rotation.z = side * 1.05;
+        leaf.rotation.y = side * 0.35;
+        root.add(leaf);
+        leafMeshes.push(leaf);
+        disposables.push(leafGeo);
+      }
+
+      // Outer & inner lily petal rings with tighter HIMAWARI repeat for close-up readability
+      const outerTex = createNameTexture(word, '#7c1d18', '#ffd6c2', 16, 5, 22);
+      outerTex.repeat.set(2.5, 3.5);
+      const innerTex = createNameTexture(word, '#9f2a1d', '#fff0e5', 16, 5, 22);
+      innerTex.repeat.set(2.5, 3.5);
+      const outerMat = new THREE.MeshStandardMaterial({ map: outerTex, roughness: 0.5, side: THREE.DoubleSide });
+      const innerMat = new THREE.MeshStandardMaterial({ map: innerTex, roughness: 0.45, side: THREE.DoubleSide });
+      disposables.push(outerTex, innerTex, outerMat, innerMat);
+
+      const rings = [
+        { count: 6, radius: 0.14, length: 2.55, width: 1.15, mat: outerMat, baseOpen: 0.25, maxOpen: 1.28, y: 0.0 },
+        { count: 6, radius: 0.08, length: 2.15, width: 0.92, mat: innerMat, baseOpen: 0.12, maxOpen: 0.92, y: 0.12 }
+      ];
+
+      for (const ring of rings) {
+        for (let i = 0; i < ring.count; i++) {
+          const angle = (i / ring.count) * Math.PI * 2 + (ring.mat === innerMat ? Math.PI / 6 : 0);
+          const geo = createOrganicPetalGeometry(ring.length, ring.width);
+          const pivot = new THREE.Group();
+          pivot.position.set(Math.cos(angle) * ring.radius, ring.y, Math.sin(angle) * ring.radius);
+          pivot.rotation.y = -angle + Math.PI / 2;
+
+          const mesh = new THREE.Mesh(geo, ring.mat);
+          pivot.add(mesh);
+          root.add(pivot);
+
+          petalMeshes.push({ pivot, geo, ring, index: i });
+          disposables.push(geo);
+        }
+      }
+    }
+
+    buildFlower(nameInput.value);
+
+    let playing = true;
+    let simTime = 0;
+    let last = performance.now();
+
+    const smoothstep = (edge0, edge1, x) => {
+      const u = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+      return u * u * (3 - 2 * u);
+    };
+
+    function updateBloom(t) {
+      const cycle = 28;
+      const p = (t % cycle) / cycle;
+
+      // Phase 1: Bud -> full bloom
+      const bloomIn = smoothstep(0.0, 0.34, p);
+      const bloomOut = 1 - smoothstep(0.84, 1.0, p);
+      const easeBloom = bloomIn * bloomOut;
+
+      stemMesh.scale.y = 0.35 + 0.65 * Math.min(1, t * 0.25);
+
+      for (const item of petalMeshes) {
+        const { pivot, geo, ring, index } = item;
+        const openAngle = THREE.MathUtils.lerp(ring.baseOpen, ring.maxOpen, easeBloom);
+        pivot.rotation.x = openAngle;
+
+        const pos = geo.attributes.position;
+        const basePos = geo.userData.basePos;
+        const length = geo.userData.length;
+        for (let i = 0; i < pos.count; i++) {
+          const bx = basePos[i * 3];
+          const by = basePos[i * 3 + 1];
+          const bz = basePos[i * 3 + 2];
+          const v = by / length;
+          const curlZ = bz - Math.pow(v, 2.2) * 0.55 * easeBloom;
+          const flutter = Math.sin(t * 1.4 + index + v * 3.0) * 0.025 * v;
+          pos.setXYZ(i, bx + flutter, by, curlZ);
+        }
+        pos.needsUpdate = true;
+        geo.computeVertexNormals();
+      }
+
+      // Phased camera: bloom -> overhead look -> deep center dive -> pull back
+      const toOverhead = smoothstep(0.32, 0.48, p);
+      const toDive = smoothstep(0.50, 0.66, p);
+      const pullBack = smoothstep(0.72, 0.96, p);
+
+      const baseAngle = t * 0.22;
+      const overheadAngle = baseAngle + toOverhead * 0.65;
+
+      // Distance: 6.4 -> 4.9 (overhead) -> 2.15 (deep center dive) -> 6.8 (pull back)
+      let dist = THREE.MathUtils.lerp(6.4, 4.9, toOverhead);
+      dist = THREE.MathUtils.lerp(dist, 2.15, toDive);
+      dist = THREE.MathUtils.lerp(dist, 6.8, pullBack);
+
+      // Elevation: 1.5 -> 5.8 (overhead) -> 1.35 (center dive) -> 2.0 (pull back)
+      let camY = THREE.MathUtils.lerp(1.5, 5.8, toOverhead);
+      camY = THREE.MathUtils.lerp(camY, 1.35, toDive);
+      camY = THREE.MathUtils.lerp(camY, 2.0, pullBack);
+
+      // Polar tilt blends smoothly so overhead view is clearly from above
+      const polarBlend = toOverhead * (1 - toDive * 0.72) * (1 - pullBack * 0.75);
+      const horizRadius = dist * THREE.MathUtils.lerp(1.0, 0.36, polarBlend);
+
+      camera.position.set(
+        Math.cos(overheadAngle) * horizRadius,
+        camY,
+        Math.sin(overheadAngle) * horizRadius
+      );
+
+      const lookY = THREE.MathUtils.lerp(0.95, 0.75, toOverhead);
+      const finalLookY = THREE.MathUtils.lerp(lookY, 0.55, toDive);
+      camera.lookAt(0, finalLookY, 0);
+    }
+
+    function animate(now) {
+      const dt = Math.min(0.05, (now - last) / 1000);
+      last = now;
+      if (playing) simTime += dt;
+
+      updateBloom(simTime);
+      renderer.render(scene, camera);
+      requestAnimationFrame(animate);
+    }
+    requestAnimationFrame(animate);
+
+    // Record Video (.webm)
+    let recorder = null;
+    let chunks = [];
+    recBtn.addEventListener('click', () => {
+      if (recorder && recorder.state === 'recording') {
+        recorder.stop();
+        recBtn.textContent = 'Record Video';
+        recBtn.classList.remove('rec');
+        return;
+      }
+      const stream = renderer.domElement.captureStream(30);
+      chunks = [];
+      recorder = new MediaRecorder(stream, {
+        mimeType: MediaRecorder.isTypeSupported('video/webm;codecs=vp8') ? 'video/webm;codecs=vp8' : 'video/webm'
+      });
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      recorder.onstop = () => {
+        const blob = new Blob(chunks, { type: 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'himawari-bloom.webm';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      };
+      recorder.start(250);
+      recBtn.textContent = 'Stop & Save';
+      recBtn.classList.add('rec');
+    });
+
+    applyBtn.addEventListener('click', () => buildFlower(nameInput.value));
+    toggleBtn.addEventListener('click', () => {
+      playing = !playing;
+      toggleBtn.textContent = playing ? 'Pause' : 'Play';
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+  </script>
+</body>
+</html>
